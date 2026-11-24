@@ -1,0 +1,56 @@
+name: Render YKWHAT Reel
+
+on:
+  workflow_dispatch:
+    inputs:
+      rss_item_id:
+        description: 'RSS item ID from Reel_Production_v1 / Reel_Scripts_v1'
+        required: true
+        type: string
+      dry_run:
+        description: 'Dry run (no Drive write)'
+        required: false
+        default: 'true'
+        type: boolean
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install system deps (FFmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python deps
+        run: |
+          pip install --quiet google-api-python-client google-auth google-auth-httplib2 google-auth-oauthlib pillow
+
+      - name: Placeholder render step
+        env:
+          RSS_ITEM_ID: ${{ inputs.rss_item_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          echo "RSS Item ID: $RSS_ITEM_ID"
+          echo "Dry run: $DRY_RUN"
+          echo "FFmpeg version:"
+          ffmpeg -version | head -n 1
+          python scripts/render_reel.py --rss-id "$RSS_ITEM_ID" --dry-run "$DRY_RUN"
+
+      - name: Upload artifact (if any)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reel-output
+          path: output/
+          if-no-files-found: ignore

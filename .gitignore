@@ -1,0 +1,10 @@
+output/
+*.mp4
+*.wav
+*.ass
+*.srt
+.env
+__pycache__/
+*.pyc
+.DS_Store
+secrets/
