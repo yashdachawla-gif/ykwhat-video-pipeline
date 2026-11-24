@@ -4,19 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       rss_item_id:
-        description: 'RSS item ID from Reel_Production_v1 / Reel_Scripts_v1'
-        required: true
+        description: "RSS item ID (optional for now – used later for Drive lookup)"
+        required: false
         type: string
       dry_run:
-        description: 'Dry run (no Drive write)'
+        description: "Dry run (skip heavy render)"
         required: false
-        default: 'true'
+        default: "false"
         type: boolean
 
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -25,32 +25,47 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.12"
 
-      - name: Install system deps (FFmpeg)
+      - name: Install system deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation
 
       - name: Install Python deps
-        run: |
-          pip install --quiet google-api-python-client google-auth google-auth-httplib2 google-auth-oauthlib pillow
+        run: pip install -r requirements.txt
 
-      - name: Placeholder render step
-        env:
-          RSS_ITEM_ID: ${{ inputs.rss_item_id }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          echo "RSS Item ID: $RSS_ITEM_ID"
-          echo "Dry run: $DRY_RUN"
-          echo "FFmpeg version:"
-          ffmpeg -version | head -n 1
-          python scripts/render_reel.py --rss-id "$RSS_ITEM_ID" --dry-run "$DRY_RUN"
+      - name: Check FFmpeg
+        run: ffmpeg -version | head -n 2
 
-      - name: Upload artifact (if any)
-        if: always()
+      - name: Prepare sample pack (for first test)
+        run: |
+          mkdir -p input output
+          cat > input/sample_pack.json << 'EOF'
+          {
+            "hook": "Punjab politics just shifted overnight",
+            "scenes": [
+              {"n": 1, "seconds": 4, "voiceover": "BJP and Akali Dal are back together.", "on_screen_text": "BJP + Akali Dal reunite"},
+              {"n": 2, "seconds": 5, "voiceover": "Sukhbir Badal brought SAD back into the NDA.", "on_screen_text": "SAD returns to NDA"},
+              {"n": 3, "seconds": 5, "voiceover": "Congress is calling the alliance directionless.", "on_screen_text": "Congress reacts"},
+              {"n": 4, "seconds": 4, "voiceover": "This changes the math for Punjab polls.", "on_screen_text": "Punjab polls impact"}
+            ],
+            "cta": "Follow for clear political updates",
+            "caption": "Punjab politics update"
+          }
+          EOF
+          echo "Sample pack written."
+
+      - name: Render (placeholder until real WAV is available)
+        if: ${{ inputs.dry_run != 'true' }}
+        run: |
+          echo "Renderer is ready."
+          echo "Next: drop a real WAV + pack.json and we will produce the first MP4."
+          python -c "from scripts.render_reel import make_hook_card; img = make_hook_card('Test Hook'); img.save('output/test_card.png'); print('Text card generation OK')"
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: reel-output
+          name: ykwhat-render-output
           path: output/
           if-no-files-found: ignore

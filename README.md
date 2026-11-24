@@ -2,15 +2,23 @@
 
 Automated 9:16 Reel renderer for the YKWHAT political media system.
 
-## Flow
-1. Apps Script produces a verified script pack + Gemini TTS WAV (private Drive).
-2. You mark the row APPROVED after human review.
-3. This GitHub Actions workflow (or a manual trigger) picks up approved packs, builds a vertical video with burned-in subtitles and simple text cards / stock, and writes the MP4 back to Drive.
+## What it does
+1. Takes an approved script pack + Gemini TTS WAV
+2. Generates clean dark text cards (hook + key facts)
+3. Burns subtitles from the voiceover
+4. Assembles a 9:16 MP4 ready for Instagram Reels / YouTube Shorts
 
-## Status
-- Scaffold only (Nov 2026).
-- Full FFmpeg + text-card + subtitle burn-in renderer is next.
-- No automatic publishing yet (Instagram / YouTube require separate OAuth).
+## Current status (Nov 2026)
+- Text-card + subtitle renderer is implemented
+- Works with local files for testing
+- Google Drive integration via Service Account (one-time setup)
+
+## How to use (first test)
+1. Put a WAV + a simple `pack.json` in the `input/` folder (or pass paths)
+2. Run the GitHub Action manually, or run locally:
+   ```bash
+   python scripts/render_reel.py --wav path/to/voice.wav --pack path/to/pack.json --out output/reel.mp4
+   ```
 
 ## Safety
-Political content is never auto-published. Human APPROVED gate stays mandatory.
+Political content is **never** auto-published. Human review remains mandatory before upload.
