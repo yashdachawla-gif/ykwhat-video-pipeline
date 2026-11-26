@@ -4,19 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       rss_item_id:
-        description: "RSS item ID (optional for now – used later for Drive lookup)"
+        description: "RSS item ID (optional – for targeted render)"
         required: false
         type: string
       dry_run:
-        description: "Dry run (skip heavy render)"
+        description: "Dry run only"
         required: false
-        default: "false"
+        default: false
         type: boolean
+  schedule:
+    # Every 45 minutes – processes any new jobs when Drive bridge is live
+    - cron: "*/45 * * * *"
 
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -38,30 +41,32 @@ jobs:
       - name: Check FFmpeg
         run: ffmpeg -version | head -n 2
 
-      - name: Prepare sample pack (for first test)
+      - name: Prepare input/output dirs
+        run: mkdir -p input output work
+
+      - name: Render sample (baseline still works)
+        if: ${{ inputs.dry_run != true }}
         run: |
-          mkdir -p input output
           cat > input/sample_pack.json << 'EOF'
           {
-            "hook": "Punjab politics just shifted overnight",
+            "hook": "YKWHAT political media system is live",
             "scenes": [
-              {"n": 1, "seconds": 4, "voiceover": "BJP and Akali Dal are back together.", "on_screen_text": "BJP + Akali Dal reunite"},
-              {"n": 2, "seconds": 5, "voiceover": "Sukhbir Badal brought SAD back into the NDA.", "on_screen_text": "SAD returns to NDA"},
-              {"n": 3, "seconds": 5, "voiceover": "Congress is calling the alliance directionless.", "on_screen_text": "Congress reacts"},
-              {"n": 4, "seconds": 4, "voiceover": "This changes the math for Punjab polls.", "on_screen_text": "Punjab polls impact"}
+              {"n": 1, "seconds": 4, "voiceover": "Auto pipeline is running.", "on_screen_text": "AUTO PIPELINE LIVE"},
+              {"n": 2, "seconds": 4, "voiceover": "No manual approval needed.", "on_screen_text": "AUTO APPROVE ON"},
+              {"n": 3, "seconds": 4, "voiceover": "Renders will land in Drive.", "on_screen_text": "DRIVE OUTPUT"}
             ],
             "cta": "Follow for clear political updates",
-            "caption": "Punjab politics update"
+            "caption": "System status"
           }
           EOF
-          echo "Sample pack written."
-
-      - name: Render (placeholder until real WAV is available)
-        if: ${{ inputs.dry_run != 'true' }}
-        run: |
-          echo "Renderer is ready."
-          echo "Next: drop a real WAV + pack.json and we will produce the first MP4."
-          python -c "from scripts.render_reel import make_hook_card; img = make_hook_card('Test Hook'); img.save('output/test_card.png'); print('Text card generation OK')"
+          # Create a short silent wav for smoke test if no real voice present
+          ffmpeg -y -f lavfi -i anullsrc=r=24000:cl=mono -t 12 -q:a 9 input/sample_voice.wav 2>/dev/null || true
+          if [ -f input/sample_voice.wav ]; then
+            python scripts/render_reel.py --wav input/sample_voice.wav --pack input/sample_pack.json --out output/sample_reel.mp4 --work work
+            ls -lh output/
+          else
+            python -c "from scripts.render_reel import make_hook_card; make_hook_card('AUTO PIPELINE').save('output/test_card.png'); print('Card OK')"
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
