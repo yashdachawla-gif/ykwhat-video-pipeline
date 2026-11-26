@@ -3,23 +3,24 @@ name: Render YKWHAT Reel
 on:
   workflow_dispatch:
     inputs:
-      rss_item_id:
-        description: "RSS item ID (optional – for targeted render)"
+      max_jobs:
+        description: "Max jobs to process this run (start with 1)"
         required: false
+        default: "1"
         type: string
       dry_run:
-        description: "Dry run only"
+        description: "Dry run (skip Drive + render)"
         required: false
         default: false
         type: boolean
   schedule:
-    # Every 45 minutes – processes any new jobs when Drive bridge is live
+    # Every 45 minutes once SA secret is set
     - cron: "*/45 * * * *"
 
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -41,36 +42,26 @@ jobs:
       - name: Check FFmpeg
         run: ffmpeg -version | head -n 2
 
-      - name: Prepare input/output dirs
-        run: mkdir -p input output work
-
-      - name: Render sample (baseline still works)
+      - name: Process Drive queue
         if: ${{ inputs.dry_run != true }}
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          PMS_QUEUE_FOLDER_ID: "1Uw_fkThdvhEcFXujcjourPdy4_6Eyjwu"
+          PMS_RENDERED_FOLDER_ID: "1QqudiK8_2dAOjzK4wugJ1C364aG_wFaT"
+          MAX_JOBS: ${{ inputs.max_jobs || '2' }}
         run: |
-          cat > input/sample_pack.json << 'EOF'
-          {
-            "hook": "YKWHAT political media system is live",
-            "scenes": [
-              {"n": 1, "seconds": 4, "voiceover": "Auto pipeline is running.", "on_screen_text": "AUTO PIPELINE LIVE"},
-              {"n": 2, "seconds": 4, "voiceover": "No manual approval needed.", "on_screen_text": "AUTO APPROVE ON"},
-              {"n": 3, "seconds": 4, "voiceover": "Renders will land in Drive.", "on_screen_text": "DRIVE OUTPUT"}
-            ],
-            "cta": "Follow for clear political updates",
-            "caption": "System status"
-          }
-          EOF
-          # Create a short silent wav for smoke test if no real voice present
-          ffmpeg -y -f lavfi -i anullsrc=r=24000:cl=mono -t 12 -q:a 9 input/sample_voice.wav 2>/dev/null || true
-          if [ -f input/sample_voice.wav ]; then
-            python scripts/render_reel.py --wav input/sample_voice.wav --pack input/sample_pack.json --out output/sample_reel.mp4 --work work
-            ls -lh output/
-          else
-            python -c "from scripts.render_reel import make_hook_card; make_hook_card('AUTO PIPELINE').save('output/test_card.png'); print('Card OK')"
+          if [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Secret GOOGLE_SERVICE_ACCOUNT_JSON is not set."
+            echo "Follow docs/SERVICE_ACCOUNT_SETUP.md then re-run."
+            exit 1
           fi
+          python scripts/process_queue.py
 
-      - name: Upload artifacts
+      - name: Upload local artifacts (debug)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ykwhat-render-output
-          path: output/
+          name: ykwhat-render-debug
+          path: |
+            output/
           if-no-files-found: ignore
