@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       max_jobs:
-        description: "Max jobs to process this run (start with 1)"
+        description: "Max jobs this run (start with 1 or 2)"
         required: false
-        default: "1"
+        default: "2"
         type: string
       dry_run:
         description: "Dry run (skip Drive + render)"
@@ -14,7 +14,6 @@ on:
         default: false
         type: boolean
   schedule:
-    # Every 45 minutes once SA secret is set
     - cron: "*/45 * * * *"
 
 jobs:
@@ -52,16 +51,16 @@ jobs:
         run: |
           if [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ]; then
             echo "Secret GOOGLE_SERVICE_ACCOUNT_JSON is not set."
-            echo "Follow docs/SERVICE_ACCOUNT_SETUP.md then re-run."
             exit 1
           fi
+          mkdir -p output
           python scripts/process_queue.py
 
-      - name: Upload local artifacts (debug)
+      - name: Upload MP4 artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ykwhat-render-debug
-          path: |
-            output/
-          if-no-files-found: ignore
+          name: ykwhat-reels
+          path: output/*.mp4
+          if-no-files-found: warn
+          retention-days: 14

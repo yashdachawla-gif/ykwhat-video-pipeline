@@ -2,14 +2,15 @@
 """
 YKWHAT — process jobs from Drive folder YKWHAT_Render_Queue.
 
-For each job folder:
-  1. Read pack.json + meta.json
-  2. Download WAV via voice_file_id
-  3. Render MP4 with render_reel.py
-  4. Upload MP4 to YKWHAT_Rendered
-  5. Optionally move/rename job folder to mark done
+1. Read pack.json + meta.json
+2. Download WAV via voice_file_id
+3. Render MP4 with render_reel.py
+4. Always copy MP4 → output/ (GitHub Action artifact — always works)
+5. Try upload to YKWHAT_Rendered
+   - Works if folder is on a Shared Drive, or if using user OAuth later
+   - Fails on personal My Drive with SA (storageQuotaExceeded) — expected
 
-Auth: GOOGLE_SERVICE_ACCOUNT_JSON env (full JSON string of the SA key).
+Auth: GOOGLE_SERVICE_ACCOUNT_JSON
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,11 +26,14 @@ from pathlib import Path
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 
 QUEUE_FOLDER_ID = os.environ.get("PMS_QUEUE_FOLDER_ID", "1Uw_fkThdvhEcFXujcjourPdy4_6Eyjwu")
 RENDERED_FOLDER_ID = os.environ.get("PMS_RENDERED_FOLDER_ID", "1QqudiK8_2dAOjzK4wugJ1C364aG_wFaT")
 SCOPES = ["https://www.googleapis.com/auth/drive"]
+OUTPUT_DIR = Path("output")
+OUTPUT_DIR.mkdir(exist_ok=True)
 
 
 def drive_service():
@@ -118,41 +123,42 @@ def upload_mp4(svc, local_path: Path, name: str):
     return f
 
 
-def mark_job_done(svc, folder_id: str, name: str):
-    """Rename folder so it is not picked again."""
-    if name.startswith("_DONE_"):
+def rename_job(svc, folder_id: str, name: str, prefix: str):
+    if name.startswith("_DONE_") or name.startswith("_ARTIFACT_"):
         return
     try:
         svc.files().update(
             fileId=folder_id,
-            body={"name": f"_DONE_{name}"},
+            body={"name": f"{prefix}{name}"},
             supportsAllDrives=True,
         ).execute()
+        print(f"  renamed → {prefix}{name[:40]}...")
     except Exception as e:
         print(f"  warn: could not rename job folder: {e}")
 
 
-def process_one(svc, job: dict, work: Path) -> bool:
+def process_one(svc, job: dict, work: Path) -> str:
+    """Returns 'uploaded' | 'artifact' | 'skip' | 'fail'."""
     job_id = job["id"]
     job_name = job["name"]
     print(f"\n=== Job: {job_name} ===")
 
-    if job_name.startswith("_DONE_"):
-        print("  skip (already done)")
-        return False
+    if job_name.startswith("_DONE_") or job_name.startswith("_ARTIFACT_"):
+        print("  skip (already processed)")
+        return "skip"
 
     children = list_children(svc, job_id)
     by_name = {c["name"]: c for c in children}
     if "pack.json" not in by_name or "meta.json" not in by_name:
         print("  missing pack.json or meta.json — skip")
-        return False
+        return "skip"
 
     pack = download_json(svc, by_name["pack.json"]["id"])
     meta = download_json(svc, by_name["meta.json"]["id"])
     voice_id = meta.get("voice_file_id") or ""
     if not voice_id:
         print("  no voice_file_id in meta — skip")
-        return False
+        return "skip"
 
     job_dir = work / job_name
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -165,11 +171,11 @@ def process_one(svc, job: dict, work: Path) -> bool:
         download_file(svc, voice_id, wav_path)
     except Exception as e:
         print(f"  WAV download failed: {e}")
-        return False
+        return "fail"
 
     if wav_path.stat().st_size < 1000:
         print("  WAV too small — skip")
-        return False
+        return "fail"
 
     out_mp4 = job_dir / "reel.mp4"
     render_script = Path(__file__).resolve().parent / "render_reel.py"
@@ -189,40 +195,74 @@ def process_one(svc, job: dict, work: Path) -> bool:
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0 or not out_mp4.exists():
         print("  render failed:")
-        print(r.stdout[-1500:] if r.stdout else "")
-        print(r.stderr[-1500:] if r.stderr else "")
-        return False
+        print((r.stdout or "")[-1500:])
+        print((r.stderr or "")[-1500:])
+        return "fail"
 
     upload_name = f"{job_name}__reel.mp4"
-    print(f"  uploading {upload_name}...")
-    uploaded = upload_mp4(svc, out_mp4, upload_name)
-    print(f"  uploaded id={uploaded.get('id')} link={uploaded.get('webViewLink')}")
+    # Always keep a copy for GitHub Actions artifacts
+    artifact_path = OUTPUT_DIR / upload_name
+    shutil.copy2(out_mp4, artifact_path)
+    print(f"  saved artifact: {artifact_path} ({artifact_path.stat().st_size} bytes)")
 
-    mark_job_done(svc, job_id, job_name)
-    return True
+    print(f"  uploading to Drive: {upload_name}...")
+    try:
+        uploaded = upload_mp4(svc, out_mp4, upload_name)
+        print(f"  uploaded id={uploaded.get('id')} link={uploaded.get('webViewLink')}")
+        rename_job(svc, job_id, job_name, "_DONE_")
+        return "uploaded"
+    except HttpError as e:
+        msg = str(e)
+        if "storageQuotaExceeded" in msg or "Service Accounts do not have storage quota" in msg:
+            print(
+                "  Drive upload blocked: Service Account has no My Drive quota "
+                "(normal on personal Gmail). MP4 is in Action artifacts."
+            )
+            rename_job(svc, job_id, job_name, "_ARTIFACT_")
+            return "artifact"
+        print(f"  upload HttpError: {e}")
+        rename_job(svc, job_id, job_name, "_ARTIFACT_")
+        return "artifact"
+    except Exception as e:
+        print(f"  upload error: {e}")
+        rename_job(svc, job_id, job_name, "_ARTIFACT_")
+        return "artifact"
 
 
 def main():
-    max_jobs = int(os.environ.get("MAX_JOBS", "3"))
+    max_jobs = int(os.environ.get("MAX_JOBS", "2"))
     svc = drive_service()
     jobs = list_job_folders(svc)
-    pending = [j for j in jobs if not j["name"].startswith("_DONE_")]
+    pending = [
+        j
+        for j in jobs
+        if not j["name"].startswith("_DONE_") and not j["name"].startswith("_ARTIFACT_")
+    ]
     print(f"Found {len(jobs)} folders, {len(pending)} pending. Processing up to {max_jobs}.")
 
-    done = 0
+    uploaded = artifact = failed = 0
     with tempfile.TemporaryDirectory(prefix="ykwhat_") as td:
         work = Path(td)
         for job in pending:
-            if done >= max_jobs:
+            if uploaded + artifact >= max_jobs:
                 break
             try:
-                if process_one(svc, job, work):
-                    done += 1
+                result = process_one(svc, job, work)
+                if result == "uploaded":
+                    uploaded += 1
+                elif result == "artifact":
+                    artifact += 1
+                elif result == "fail":
+                    failed += 1
             except Exception as e:
+                failed += 1
                 print(f"  error on {job.get('name')}: {e}")
 
-    print(f"\nFinished. Rendered this run: {done}")
-    return 0 if done >= 0 else 1
+    print(
+        f"\nFinished. uploaded_to_drive={uploaded} artifact_only={artifact} failed={failed}"
+    )
+    print(f"Artifacts in {OUTPUT_DIR.resolve()}: {[p.name for p in OUTPUT_DIR.glob('*.mp4')]}")
+    return 0
 
 
 if __name__ == "__main__":
