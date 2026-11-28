@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
 """
-YKWHAT News-to-Assets Collector v2
+YKWHAT News-to-Assets Collector v2.1
 
-Non-negotiable requirements implemented:
 - No arbitrary per-reel asset limits
-- Claim-by-claim evidence verification
-- Authenticity & provenance tracking
-- Viral editorial ranking of assets
-- Full reporting of counts, verification status, strongest evidence, missing evidence
-- Daily cap only applies to number of stories processed (default 20), never to assets per story
-
-Sources: Wikimedia Commons (primary free source) + structured claim extraction.
-Does NOT touch existing RSS, Apps Script research, or render pipelines.
+- Claim-by-claim evidence framework
+- Authenticity + viral ranking
+- Full reporting
+- Clear diagnostic messages on auth / permission failures
 """
 
 from __future__ import annotations
@@ -29,6 +24,7 @@ from typing import Any
 import requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
 # ---------------------------------------------------------------------------
@@ -41,18 +37,17 @@ ASSETS_ROOT_FOLDER_ID = os.environ.get(
     "PMS_ASSETS_ROOT_ID", "161dULcBaVOJIlf-xTM-Qzy0MQR2p_5O6"
 )
 MAX_STORIES_PER_RUN = int(os.environ.get("MAX_STORIES_PER_RUN", "2"))
-DAILY_CAP = int(os.environ.get("DAILY_CAP", "20"))  # stories only, never assets
-USER_AGENT = "YKWHAT-AssetsBot/2.0 (political-media; evidence-first)"
+DAILY_CAP = int(os.environ.get("DAILY_CAP", "20"))
+USER_AGENT = "YKWHAT-AssetsBot/2.1 (political-media; evidence-first)"
 
 SCOPES = [
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/spreadsheets",
 ]
 
-# No hard limits on assets. Soft exhaustion rules only.
 WIKIMEDIA_PAGE_SIZE = 20
-MAX_QUERY_PAGES = 4          # pagination depth per query
-MIN_USEFUL_RESOLUTION = 500  # px width
+MAX_QUERY_PAGES = 4
+MIN_USEFUL_RESOLUTION = 500
 MAX_FILE_BYTES = 45_000_000
 
 
@@ -63,12 +58,91 @@ def now_utc() -> str:
 def drive_and_sheets():
     raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not raw:
-        raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON")
-    info = json.loads(raw)
-    creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
-    drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-    sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+        print("=" * 60)
+        print("FATAL: GOOGLE_SERVICE_ACCOUNT_JSON secret is empty or missing.")
+        print("Go to: Repository Settings → Secrets and variables → Actions")
+        print("Ensure secret name is exactly: GOOGLE_SERVICE_ACCOUNT_JSON")
+        print("Value must be the full service-account JSON (same one used by Render workflow).")
+        print("=" * 60)
+        raise SystemExit(1)
+
+    try:
+        info = json.loads(raw)
+    except json.JSONDecodeError as e:
+        print("=" * 60)
+        print("FATAL: GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.")
+        print(f"Parse error: {e}")
+        print("Re-paste the complete service-account JSON into the secret.")
+        print("=" * 60)
+        raise SystemExit(1)
+
+    client_email = info.get("client_email", "(missing client_email)")
+    print(f"Service account email: {client_email}")
+    print(f"Spreadsheet ID: {SPREADSHEET_ID}")
+    print(f"Assets root folder: {ASSETS_ROOT_FOLDER_ID}")
+
+    try:
+        creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+        drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+    except Exception as e:
+        print("=" * 60)
+        print("FATAL: Could not create Google credentials / API clients.")
+        print(f"Error: {e}")
+        print("=" * 60)
+        raise SystemExit(1)
+
     return drive, sheets
+
+
+def diagnose_google_access(drive, sheets):
+    """Run quick permission checks and print clear instructions if they fail."""
+    print("\n--- Permission diagnostics ---")
+
+    # Sheets access
+    try:
+        meta = sheets.spreadsheets().get(spreadsheetId=SPREADSHEET_ID).execute()
+        titles = [s["properties"]["title"] for s in meta.get("sheets", [])]
+        print(f"✓ Spreadsheet accessible. Tabs: {titles}")
+    except HttpError as e:
+        status = e.resp.status if e.resp else "?"
+        print("=" * 60)
+        print(f"FATAL: Cannot access spreadsheet (HTTP {status}).")
+        print("Action required:")
+        print("1. Open https://docs.google.com/spreadsheets/d/1L5CBNjtvqcCx1RzFfzs2aUlHNq9D0CzWDISFAwOjQuM")
+        print("2. Click Share")
+        print("3. Add the service-account email shown above as Editor")
+        print("4. Uncheck 'Notify people' and click Share")
+        print("=" * 60)
+        raise SystemExit(1)
+    except Exception as e:
+        print(f"FATAL: Unexpected sheets error: {e}")
+        raise SystemExit(1)
+
+    # Drive root folder access
+    try:
+        f = drive.files().get(
+            fileId=ASSETS_ROOT_FOLDER_ID,
+            fields="id, name",
+            supportsAllDrives=True,
+        ).execute()
+        print(f"✓ Drive folder accessible: {f.get('name')} ({f.get('id')})")
+    except HttpError as e:
+        status = e.resp.status if e.resp else "?"
+        print("=" * 60)
+        print(f"FATAL: Cannot access NEWS_ASSETS_LIBRARY folder (HTTP {status}).")
+        print("Action required:")
+        print("1. Open https://drive.google.com/drive/folders/161dULcBaVOJIlf-xTM-Qzy0MQR2p_5O6")
+        print("2. Click Share")
+        print("3. Add the service-account email shown above as Editor")
+        print("4. Uncheck 'Notify people' and click Share")
+        print("=" * 60)
+        raise SystemExit(1)
+    except Exception as e:
+        print(f"FATAL: Unexpected drive error: {e}")
+        raise SystemExit(1)
+
+    print("--- Diagnostics passed ---\n")
 
 
 # ---------------------------------------------------------------------------
@@ -234,25 +308,19 @@ def upload_json(drive, folder_id: str, filename: str, obj: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Claim extraction & verification framework
+# Claim extraction
 # ---------------------------------------------------------------------------
 def extract_claims(headline: str, script: str) -> list[dict]:
-    """
-    Break script into individual factual claims.
-    Lightweight rule-based extraction (no paid LLM).
-    """
     text = (script or headline or "").strip()
     if not text:
         return [{"claim": headline, "type": "headline", "status": "UNVERIFIED"}]
 
-    # Split on sentence boundaries and strong markers
     raw_sentences = re.split(r'(?<=[.!?])\s+|\n+', text)
     claims = []
     for s in raw_sentences:
         s = s.strip()
         if len(s) < 25:
             continue
-        # Skip pure opinion / rhetorical markers lightly
         lower = s.lower()
         claim_type = "fact"
         if any(w in lower for w in ["allegedly", "claimed", "said that", "according to"]):
@@ -265,13 +333,13 @@ def extract_claims(headline: str, script: str) -> list[dict]:
         claims.append({
             "claim": s[:400],
             "type": claim_type,
-            "status": "UNVERIFIED",  # default; upgraded only with evidence
+            "status": "UNVERIFIED",
             "primary_sources": [],
             "corroborating": [],
             "contradictory": [],
             "notes": "",
         })
-    return claims[:25]  # practical upper bound per story for processing time
+    return claims[:25]
 
 
 def status_counts(claims: list[dict]) -> dict[str, int]:
@@ -286,9 +354,6 @@ def status_counts(claims: list[dict]) -> dict[str, int]:
     return counts
 
 
-# ---------------------------------------------------------------------------
-# Search query generation (exhaustive, no artificial cut-off)
-# ---------------------------------------------------------------------------
 def build_queries(headline: str, script: str, claims: list[dict]) -> list[str]:
     queries = []
     clean = re.sub(r"[^\w\s]", " ", headline)
@@ -313,7 +378,6 @@ def build_queries(headline: str, script: str, claims: list[dict]) -> list[str]:
         if snippet and snippet not in queries:
             queries.append(snippet)
 
-    # Event modifiers
     for kw in ["speech", "rally", "press conference", "statement",
                "parliament", "verdict", "protest", "bill", "visit"]:
         if kw in text:
@@ -326,15 +390,11 @@ def build_queries(headline: str, script: str, claims: list[dict]) -> list[str]:
         if q and q not in seen and len(q) > 4:
             seen.add(q)
             unique.append(q)
-    return unique  # no hard limit
+    return unique
 
 
-# ---------------------------------------------------------------------------
-# Wikimedia search with pagination (no arbitrary stop)
-# ---------------------------------------------------------------------------
 def search_wikimedia_paginated(query: str, media_type: str = "bitmap",
                                max_pages: int = MAX_QUERY_PAGES) -> list[dict]:
-    """Paginate through Wikimedia results until exhausted or max_pages."""
     url = "https://commons.wikimedia.org/w/api.php"
     results = []
     continue_token = None
@@ -417,11 +477,7 @@ def download_file(url: str, max_bytes: int = MAX_FILE_BYTES) -> bytes | None:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Authenticity & usefulness scoring (viral ranking input)
-# ---------------------------------------------------------------------------
 def score_asset(item: dict, claims: list[dict], headline: str) -> float:
-    """Higher = more useful for viral + factual reel."""
     score = 0.0
     w = item.get("width") or 0
     if w >= 1200:
@@ -439,21 +495,16 @@ def score_asset(item: dict, claims: list[dict], headline: str) -> float:
 
     title = (item.get("title") or "").lower()
     hl = headline.lower()
-    # crude relevance
     overlap = sum(1 for word in hl.split() if len(word) > 4 and word in title)
     score += min(overlap * 0.8, 4.0)
 
-    # Prefer recent
     ts = item.get("timestamp") or ""
-    if ts.startswith("2024") or ts.startswith("2025") or ts.startswith("2026"):
+    if ts.startswith(("2024", "2025", "2026")):
         score += 1.5
 
     return score
 
 
-# ---------------------------------------------------------------------------
-# Core processing
-# ---------------------------------------------------------------------------
 def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
     news_id = story["news_id"]
     headline = story["headline"]
@@ -478,7 +529,6 @@ def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
     errors: list[str] = []
     seen_urls: set[str] = set()
 
-    # ---- Exhaustive photo collection (no artificial ceiling) ----
     for q in queries:
         items = search_wikimedia_paginated(q, media_type="bitmap", max_pages=MAX_QUERY_PAGES)
         for item in items:
@@ -508,7 +558,6 @@ def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
                 errors.append(str(e)[:120])
         time.sleep(0.7)
 
-    # ---- Video collection (same philosophy) ----
     for q in queries[:8]:
         items = search_wikimedia_paginated(q, media_type="video", max_pages=2)
         for item in items:
@@ -530,7 +579,6 @@ def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
                 errors.append(str(e)[:120])
         time.sleep(1.0)
 
-    # Rank assets for viral + factual strength
     photos.sort(key=lambda x: x.get("score", 0), reverse=True)
     videos.sort(key=lambda x: x.get("score", 0), reverse=True)
 
@@ -546,8 +594,6 @@ def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
     if videos and (not strongest or videos[0].get("score", 0) > (photos[0].get("score", 0) if photos else 0)):
         strongest = f"Video: {videos[0].get('title','')} (score {videos[0].get('score',0):.1f})"
 
-    # Claim status remains conservative — we do not auto-upgrade without primary sources
-    # (full primary-source verification would require additional official APIs / scraping)
     for c in claims:
         if c["type"] == "opinion":
             c["status"] = "UNVERIFIED"
@@ -559,7 +605,6 @@ def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
     counts = status_counts(claims)
     missing = [c["claim"][:100] for c in claims if c["status"] in ("UNVERIFIED", "DISPUTED")][:8]
 
-    # Full metadata package
     meta = {
         "news_id": news_id,
         "headline": headline,
@@ -619,19 +664,20 @@ def process_story(drive, sheets, story: dict, processed: set[str]) -> dict:
 
 
 def main() -> int:
-    print(f"YKWHAT Assets Collector v2 — {now_utc()}")
+    print(f"YKWHAT Assets Collector v2.1 — {now_utc()}")
     drive, sheets = drive_and_sheets()
+    diagnose_google_access(drive, sheets)
 
     processed = load_processed_ids(sheets)
     print(f"Already processed: {len(processed)}")
 
     stories = find_research_stories(sheets)
     if not stories:
-        print("No stories available.")
+        print("No stories available to process.")
         return 0
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    today_rows = read_range(sheets, "News_Assets_v1!T2:T")  # Last_Processed column
+    today_rows = read_range(sheets, "News_Assets_v1!T2:T")
     today_count = sum(1 for r in today_rows if r and today in str(r[0]))
     remaining = max(0, DAILY_CAP - today_count)
     to_process = min(MAX_STORIES_PER_RUN, remaining, len(stories))
