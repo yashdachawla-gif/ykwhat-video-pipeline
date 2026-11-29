@@ -6,7 +6,7 @@ on:
       max_stories:
         description: "Max stories this run"
         required: false
-        default: "2"
+        default: "1"
         type: string
   schedule:
     # Every hour at minute 17 (offset from the render workflow)
@@ -29,18 +29,23 @@ jobs:
       - name: Install Python deps
         run: |
           pip install -r requirements.txt
-          pip install requests
+          pip install requests google-auth google-auth-oauthlib
 
       - name: Collect assets
         env:
+          # OAuth (preferred — uses your personal Drive quota)
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          # Service Account (fallback only)
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           PMS_SPREADSHEET_ID: "1L5CBNjtvqcCx1RzFfzs2aUlHNq9D0CzWDISFAwOjQuM"
           PMS_ASSETS_ROOT_ID: "161dULcBaVOJIlf-xTM-Qzy0MQR2p_5O6"
-          MAX_STORIES_PER_RUN: ${{ inputs.max_stories || '2' }}
+          MAX_STORIES_PER_RUN: ${{ inputs.max_stories || '1' }}
           DAILY_CAP: "20"
         run: |
-          if [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ]; then
-            echo "Secret GOOGLE_SERVICE_ACCOUNT_JSON is not set."
+          if [ -z "$GOOGLE_CLIENT_ID" ] && [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "FATAL: Neither OAuth secrets nor Service Account secret are set."
             exit 1
           fi
           python scripts/collect_assets.py
