@@ -74,7 +74,6 @@ def drive_and_sheets():
             client_secret=client_secret,
             scopes=SCOPES,
         )
-        # Force a refresh so we fail fast if the token is bad
         creds.refresh(Request())
         print("✓ OAuth token refreshed successfully")
     else:
