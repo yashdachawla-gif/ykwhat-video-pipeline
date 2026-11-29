@@ -5,6 +5,8 @@ YKWHAT News-to-Assets Collector v2.3 — OAuth support
 - Prefer user OAuth (uses your personal Drive storage quota)
 - Fall back to Service Account only if OAuth secrets are missing
 - Fixes previous storageQuotaExceeded on personal accounts
+- MediaFileUpload uses real temp file
+- Wikimedia rate-limit handling with backoff
 """
 
 from __future__ import annotations
@@ -47,8 +49,8 @@ WIKIMEDIA_PAGE_SIZE = 8
 MAX_QUERY_PAGES = 2
 MIN_USEFUL_RESOLUTION = 400
 MAX_FILE_BYTES = 12_000_000
-REQUEST_SLEEP = 1.8
-RATE_LIMIT_BACKOFF = 25
+REQUEST_SLEEP = 1.8          # polite base delay
+RATE_LIMIT_BACKOFF = 25      # seconds when we hit 429
 
 
 def now_utc() -> str:
@@ -74,6 +76,7 @@ def drive_and_sheets():
             client_secret=client_secret,
             scopes=SCOPES,
         )
+        # Force refresh so we fail fast if token is invalid
         creds.refresh(Request())
         print("✓ OAuth token refreshed successfully")
     else:
