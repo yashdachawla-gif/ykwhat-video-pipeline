@@ -16,8 +16,9 @@ jobs:
         with:
           python-version: '3.10'
       - name: Install dependencies
-        run: pip install requests
+        run: pip install requests google-api-python-client google-auth
       - name: Run collector
         env:
           WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: python scripts/collect_assets.py
