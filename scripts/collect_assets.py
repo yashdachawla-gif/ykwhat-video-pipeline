@@ -9,12 +9,9 @@ if not WEB_APP_URL:
     raise ValueError("WEB_APP_URL secret is missing! Add it in GitHub Settings.")
 
 print("Creating a test file in memory...")
-
-# 1. Create a text file in memory (No downloads, cannot fail)
 file_content = b"This is a test upload from GitHub Actions to prove the Web App works!"
 base64_file = base64.b64encode(file_content).decode('utf-8')
 
-# 2. Prepare the payload for the Apps Script
 payload = {
     "filename": "github_test.txt",
     "file": base64_file,
@@ -23,7 +20,6 @@ payload = {
     "newsId": "test_123"
 }
 
-# 3. Send to Google Apps Script
 print(f"Sending request to: {WEB_APP_URL}")
 post_res = requests.post(WEB_APP_URL, json=payload)
         
@@ -31,6 +27,13 @@ print("Response status:", post_res.status_code)
 print("Response body:", post_res.text)
 
 if post_res.status_code == 200:
-    print("SUCCESS: File uploaded to Drive!")
+    # THIS IS THE FIX: Actually check if Google said "ok": true
+    data = post_res.json()
+    if data.get("ok") == True:
+        print("SUCCESS: File uploaded to Drive!")
+    else:
+        print(f"FAILED! Google Apps Script said: {data.get('message')}")
+        exit(1) # Force GitHub to show a red X
 else:
-    print("FAILED to upload.")
+    print("FAILED to reach Apps Script.")
+    exit(1)
